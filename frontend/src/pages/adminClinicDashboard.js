@@ -1794,6 +1794,11 @@ function reportEscHtml(value) {
 function reportClassifyStatus(rawStatus) {
   const s = String(rawStatus || "Pending").toLowerCase();
   if (["completed", "confirmed"].includes(s)) return { bucket: "realized", label: "Completed" };
+  // Walk-ins released by the dentist sit here until payment is collected.
+  // Keep them in the realized bucket so they are not missing from reports.
+  if (["completed_pending_bill", "checked-out", "checked_out"].includes(s)) {
+    return { bucket: "realized", label: "Completed (pending billing)" };
+  }
   if (["approved", "checked-in", "waiting", "in-treatment", "treatment"].includes(s)) {
     const labels = {
       approved: "Approved",
@@ -1824,6 +1829,11 @@ function reportPatientName(appt) {
   }
   return appt.isWalkIn ? "Walk-In Patient" : "Walk-In Patient";
 }
+
+// Staff checkout defaults to ₱1,500 when no amount has been encoded yet.
+// Use the same default for walk-ins in reports so they are never reported
+// as ₱0 simply because "Walk-In Consult" has no price catalog entry.
+const WALKIN_DEFAULT_FEE = 1500;
 
 function reportFeeFor(serviceName) {
   const needle = String(serviceName || "").toLowerCase().trim();
@@ -1914,17 +1924,27 @@ async function generateClinicReportExcel() {
             : appt.reason
               ? [appt.reason]
               : [];
+      const isWalkIn =
+        Boolean(appt.isWalkIn) ||
+        String(appt.time || "").toUpperCase() === "WALK-IN";
       const serviceName =
-        svcList.join(" + ") || "General Consultation";
+        svcList.join(" + ") ||
+        (isWalkIn ? "Walk-In Consult" : "General Consultation");
       const backendAmount = Number(appt?.amount ?? appt?.billing?.amount ?? 0);
+      const computedFee =
+        svcList.reduce((sum, s) => sum + reportFeeFor(s), 0) ||
+        reportFeeFor(serviceName);
       const fee =
         backendAmount > 0
           ? backendAmount
-          : svcList.reduce((sum, s) => sum + reportFeeFor(s), 0) ||
-            reportFeeFor(serviceName);
+          : computedFee > 0
+            ? computedFee
+            : isWalkIn
+              ? WALKIN_DEFAULT_FEE
+              : 0;
       const { bucket, label } = reportClassifyStatus(appt.status);
       return {
-        date: appt.date || "N/A",
+        date: isWalkIn ? "Walk-in" : appt.date || "N/A",
         time: appt.time || "N/A",
         patient: reportPatientName(appt),
         service: serviceName,

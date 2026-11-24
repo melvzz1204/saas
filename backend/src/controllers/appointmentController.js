@@ -720,7 +720,7 @@ export const settlePayment = async (req, res) => {
     }
 
     let calculatedBilling = finalAmount;
-    if (calculatedBilling === undefined || calculatedBilling === null) {
+    if (!calculatedBilling) {
       const existingTreatment = await Treatment.findOne({ appointmentId });
       if (existingTreatment && existingTreatment.billingAmount) {
         calculatedBilling = existingTreatment.billingAmount;
@@ -739,6 +739,21 @@ export const settlePayment = async (req, res) => {
           0,
         );
       }
+    }
+
+    // Persist the collected amount on the appointment itself. The staff
+    // receipt and the admin financial report both read this value, so walk-ins
+    // (whose "Walk-In Consult" service has no price catalog entry) show the
+    // actual payment instead of zero.
+    const paidAmount = Number(calculatedBilling) || 0;
+    await Appointment.findByIdAndUpdate(
+      appointmentId,
+      { $set: { amount: paidAmount } },
+      { new: true },
+    );
+    updatedAppointment.amount = paidAmount;
+    if (updatedAppointment.billing) {
+      updatedAppointment.billing.amount = paidAmount;
     }
 
     const updatedTreatment = await Treatment.findOneAndUpdate(

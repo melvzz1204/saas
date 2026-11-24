@@ -241,112 +241,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // 1. Global state to track which patient is currently paying
-  window.activeCheckoutAppointmentId = null;
-
-  // 2. This is the exact function your button calls to open the modal
-  window.triggerCheckoutSettlement = function (appointmentId) {
-    window.activeCheckoutAppointmentId = appointmentId;
-    const checkoutModal = document.getElementById("checkout-modal"); // Make sure this matches your modal's container ID
-
-    if (checkoutModal) {
-      checkoutModal.classList.remove("hidden"); // Opens the modal
-    } else {
-      console.error("Checkout modal not found in HTML!");
-    }
-  };
-
-  // 3. This function wires up the buttons inside the modal itself
-  // 1. Global state to track which patient is currently paying
-  window.activeCheckoutAppointmentId = null;
-
-  // 2. Function to open the modal
-  window.triggerCheckoutSettlement = function (appointmentId) {
-    window.activeCheckoutAppointmentId = appointmentId;
-    const checkoutModal = document.getElementById("checkout-modal");
-
-    if (checkoutModal) {
-      checkoutModal.classList.remove("hidden");
-    } else {
-      console.error("Checkout modal not found in HTML!");
-    }
-  };
-
-  // 3. The newly updated modal binding function
-  function bindCheckoutModal() {
-    const checkoutModal = document.getElementById("checkout-modal");
-    const btnCloseCheckout = document.getElementById("btn-close-checkout");
-    const btnConfirmCheckout = document.getElementById("btn-confirm-checkout");
-    const paymentChannelSelect = document.getElementById(
-      "modal-checkout-method",
-    );
-
-    const closeCheckoutModal = () => {
-      if (checkoutModal) checkoutModal.classList.add("hidden");
-      window.activeCheckoutAppointmentId = null;
-      if (paymentChannelSelect) paymentChannelSelect.value = "Cash";
-    };
-
-    if (btnCloseCheckout) {
-      btnCloseCheckout.onclick = closeCheckoutModal;
-    }
-
-    if (btnConfirmCheckout) {
-      btnConfirmCheckout.onclick = async () => {
-        if (!window.activeCheckoutAppointmentId) {
-          notify("No patient selected for checkout.", "error");
-          return;
-        }
-
-        const selectedMethod = paymentChannelSelect
-          ? paymentChannelSelect.value
-          : "Cash";
-        const token = localStorage.getItem("token");
-
-        try {
-          btnConfirmCheckout.disabled = true;
-          btnConfirmCheckout.innerHTML = "Processing... ⏳";
-
-          // 🎯 FIXED: Updated to match your EXACT backend route and payload
-          // Note: Make sure the base URL '/api/v1/appointments' matches where you mounted the router!
-          const response = await fetch(
-            window.apiUrl(`/api/v1/appointments/settle-payment`),
-            {
-              method: "PATCH",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                appointmentId: window.activeCheckoutAppointmentId,
-                paymentMethod: selectedMethod,
-                finalAmount: parseFloat(document.getElementById("modal-checkout-amount")?.value || "0") || undefined,
-              }),
-            },
-          );
-
-          const data = await response.json();
-
-          if (!response.ok)
-            throw new Error(data.message || "Failed to process payment.");
-
-          notify(data.message || "Payment captured successfully!", "success");
-
-          closeCheckoutModal();
-
-          // Refresh the kanban board
-          if (typeof fetchDailyQueue === "function") {
-            await fetchDailyQueue();
-          }
-        } catch (err) {
-          notify(`Billing error: ${err.message}`, "error");
-        } finally {
-          btnConfirmCheckout.disabled = false;
-          btnConfirmCheckout.innerHTML = "Confirm Payment 💵";
-        }
-      };
-    }
-  }
   function renderKanbanBoard() {
     if (!colWaiting || !colTreatment || !colCompleted) return;
 
@@ -838,6 +732,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? `${targetApp.patientId.firstName || ""} ${targetApp.patientId.lastName || ""}`.trim()
         : targetApp.patientName || targetApp.firstName || "Walk-In Patient";
 
+    window.activeCheckoutAppointmentId = appointmentId;
     document.getElementById("modal-checkout-app-id").value = appointmentId;
     document.getElementById("modal-checkout-name").textContent = patientName;
     const computedAmount = Number(
@@ -851,17 +746,29 @@ document.addEventListener("DOMContentLoaded", () => {
   window.closeCheckoutModal = function () {
     const modal = document.getElementById("checkout-modal");
     if (modal) modal.classList.add("hidden");
+    window.activeCheckoutAppointmentId = null;
+    const method = document.getElementById("modal-checkout-method");
+    if (method) method.value = "Cash";
   };
 
-  window.downloadReceipt = function (appointmentId) {
+  // `settledAppointment` is the fresh record returned by settle-payment, and
+  // `paidAmountOverride` is the amount actually collected in the modal. Either
+  // can be omitted when a completed card requests a reprint.
+  window.downloadReceipt = function (
+    appointmentId,
+    settledAppointment,
+    paidAmountOverride,
+  ) {
     const JsPdf = window.jspdf?.jsPDF;
     if (!JsPdf) {
       notify("Receipt download is unavailable. Please refresh the page and try again.", "error");
       return;
     }
-    const targetApp = (globalAppointmentsArray || []).find(
-      (a) => (a._id || a.id) === appointmentId,
-    );
+    const targetApp =
+      settledAppointment ||
+      (globalAppointmentsArray || []).find(
+        (a) => (a._id || a.id) === appointmentId,
+      );
     if (!targetApp) {
       notify("Record out of sync. Please refresh the dashboard and try again.", "error");
       return;
@@ -878,11 +785,13 @@ document.addEventListener("DOMContentLoaded", () => {
       targetApp.service ||
       targetApp.treatmentName ||
       "Consultation";
-    const amt = Number(targetApp.amount ?? targetApp.billing?.amount ?? 0);
-    const paidAmount =
-      amt > 0
-        ? amt
-        : 1500;
+    const amt = Number(
+      paidAmountOverride ??
+        targetApp.amount ??
+        targetApp.billing?.amount ??
+        0,
+    );
+    const paidAmount = amt > 0 ? amt : 1500;
     const doctorName =
       targetApp.dentistId && typeof targetApp.dentistId === "object"
         ? targetApp.dentistId.fullName ||
@@ -952,6 +861,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const token = rawToken ? rawToken.replace(/['"]+/g, "") : "";
     const clinicId = localStorage.getItem("clinicId") || "";
 
+    const settledId = appIdInput.value || window.activeCheckoutAppointmentId;
+    const finalAmount = parseFloat(amountInput.value) || 0;
+    const paymentMethod = methodInput.value;
+
     try {
       const response = await fetch(
         `${API_BASE_URL}/api/v1/appointments/settle-payment`,
@@ -963,9 +876,9 @@ document.addEventListener("DOMContentLoaded", () => {
             "x-clinic-id": clinicId, // 👈 REQUIRED: Tenant context header
           },
           body: JSON.stringify({
-            appointmentId: appIdInput.value,
-            finalAmount: parseFloat(amountInput.value) || 0,
-            paymentMethod: methodInput.value,
+            appointmentId: settledId,
+            finalAmount,
+            paymentMethod,
           }),
         },
       );
@@ -974,11 +887,32 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!response.ok)
         throw new Error(data.message || "Settlement processing failure.");
 
-      window.closeCheckoutModal();
       notify(
-        `Invoice settled via ${methodInput.value}. Marked as completed.`,
+        `Invoice settled via ${paymentMethod}. Marked as completed.`,
         "success",
       );
+      window.closeCheckoutModal();
+
+      // Print/download the receipt for every successful payment, including
+      // walk-ins (they have no patientId but still have an appointment id).
+      // Do this immediately so the browser still treats it as a user-initiated
+      // download instead of deferring it behind another network request.
+      if (settledId && typeof window.downloadReceipt === "function") {
+        try {
+          window.downloadReceipt(
+            settledId,
+            data.appointment,
+            finalAmount || data.appointment?.amount,
+          );
+        } catch (receiptErr) {
+          console.error("Receipt generation failed:", receiptErr);
+          notify(
+            "Payment saved, but the receipt could not be generated. Use Download Receipt on the card.",
+            "error",
+          );
+        }
+      }
+
       await fetchDailyQueue();
     } catch (err) {
       notify(`Billing engine error: ${err.message}`, "error");
@@ -1154,91 +1088,5 @@ document.addEventListener("DOMContentLoaded", () => {
       await fetchDailyQueue();
     }, 60000);
   }
-  window.activeCheckoutAppointmentId = null;
-  function bindCheckoutModal() {
-    const checkoutModal = document.getElementById("checkout-modal");
-    const btnCloseCheckout = document.getElementById("btn-close-checkout");
-    const btnConfirmCheckout = document.getElementById("btn-confirm-checkout");
-    const paymentChannelSelect = document.getElementById(
-      "modal-checkout-method",
-    );
-
-    // Close modal function
-    const closeCheckoutModal = () => {
-      if (checkoutModal) checkoutModal.classList.add("hidden");
-      window.activeCheckoutAppointmentId = null;
-      if (paymentChannelSelect) paymentChannelSelect.value = "Cash"; // Reset to default
-    };
-
-    if (btnCloseCheckout) btnCloseCheckout.onclick = closeCheckoutModal;
-
-    // Process the payment when confirm is clicked
-    if (btnConfirmCheckout) {
-      btnConfirmCheckout.onclick = async () => {
-        if (!window.activeCheckoutAppointmentId) {
-          notify("No patient selected for checkout.", "error");
-          return;
-        }
-
-        const selectedMethod = paymentChannelSelect
-          ? paymentChannelSelect.value
-          : "Cash";
-
-        // 1. Safely extract token and clinic ID
-        const rawToken = localStorage.getItem("token");
-        const token = rawToken ? rawToken.replace(/['"]+/g, "") : "";
-        const clinicId = localStorage.getItem("clinicId") || "";
-
-        try {
-          btnConfirmCheckout.disabled = true;
-          btnConfirmCheckout.innerHTML = "Processing... ⏳";
-
-          // 2. Pass x-clinic-id in the headers
-          const response = await fetch(
-            `${API_BASE_URL}/api/v1/appointments/${window.activeCheckoutAppointmentId}/checkout`,
-            {
-              method: "PATCH",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-                "x-clinic-id": clinicId, // 👈 REQUIRED: Tenant context header
-              },
-              body: JSON.stringify({
-                status: "checked-out",
-                paymentMethod: selectedMethod,
-              }),
-            },
-          );
-
-          const data = await response.json();
-
-          if (!response.ok)
-            throw new Error(data.message || "Failed to process payment.");
-
-          notify(`Payment captured successfully via ${selectedMethod}.`, "success");
-
-           const settledId2 = window.activeCheckoutAppointmentId;
-
-          closeCheckoutModal();
-
-          // Refresh the kanban board to move the card to the Checked Out column
-          if (typeof window.fetchDailyQueue === "function") {
-            await window.fetchDailyQueue();
-          } else if (typeof fetchDailyQueue === "function") {
-            await fetchDailyQueue();
-          }
-          if (settledId2 && typeof window.downloadReceipt === "function") {
-            setTimeout(() => window.downloadReceipt(settledId2), 300);
-          }
-        } catch (err) {
-          notify(`Billing error: ${err.message}`, "error");
-        } finally {
-          btnConfirmCheckout.disabled = false;
-          btnConfirmCheckout.innerHTML = "Confirm Payment 💵";
-        }
-      };
-    }
-  }
-  bindCheckoutModal();
   initializeDashboard();
 });
