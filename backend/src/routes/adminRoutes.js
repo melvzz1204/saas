@@ -8,6 +8,7 @@ import {
 import {
   registerClinicalStaff,
   resetStaffPin,
+  updateStaffStatus,
 } from "../controllers/staffController.js"; //[cite: 18]
 import {
   getAdminAppointments,
@@ -40,5 +41,11 @@ router.get("/staff", protectAdminRoute, getClinicStaff); //[cite: 18]
 // otherwise req.body is empty and validation fails.
 router.post("/staff/register", protectAdminRoute, handleStaffImageUpload, registerClinicalStaff); //[cite: 18]
 router.post("/staff/reset-pin", resetStaffPin);
+// Soft deactivate / reactivate (keeps the staff record for history).
+router.patch(
+  "/staff/:staffId/status",
+  protectAdminRoute,
+  updateStaffStatus,
+);
 
 export default router;

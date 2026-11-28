@@ -162,7 +162,7 @@ export const loginClinicalStaff = async (req, res) => {
       return res.status(403).json({
         success: false,
         message:
-          "Access Suspended: Current profile record node is locked down or inactive.",
+          "Access Suspended: Current profile record is locked.",
       });
     }
 
@@ -259,6 +259,70 @@ export const getClinicalStaffByRole = async (req, res) => {
 // =========================================================================
 // 🔑 RESET STAFF ACCESS PIN
 // =========================================================================
+// Soft deactivate / reactivate a staff member. The record (and all of its
+// appointment / clinical-note references) is kept; only the status changes.
+export const updateStaffStatus = async (req, res) => {
+  try {
+    const { staffId } = req.params;
+    const { status } = req.body || {};
+    const clinicId =
+      req.headers["x-clinic-id"] || req.user?.clinicId || req.body?.clinicId;
+
+    if (!staffId || !mongoose.Types.ObjectId.isValid(staffId)) {
+      return res.status(422).json({
+        success: false,
+        message: "Malformed staff identifier.",
+      });
+    }
+
+    if (!["Active", "Inactive"].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Status must be either Active or Inactive.",
+      });
+    }
+
+    if (!clinicId || !mongoose.Types.ObjectId.isValid(String(clinicId))) {
+      return res.status(400).json({
+        success: false,
+        message: "Missing or invalid clinic context.",
+      });
+    }
+
+    const updatedStaff = await Staff.findOneAndUpdate(
+      { _id: staffId, clinicId: String(clinicId).trim() },
+      { $set: { status } },
+      { new: true, runValidators: true },
+    ).select("-accessPin");
+
+    if (!updatedStaff) {
+      return res.status(404).json({
+        success: false,
+        message: "Staff member not found in your clinic directory.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message:
+        status === "Inactive"
+          ? "Staff member deactivated. Their access is now suspended."
+          : "Staff member reactivated. They can log in again.",
+      staff: {
+        id: updatedStaff._id,
+        fullName: updatedStaff.fullName,
+        status: updatedStaff.status,
+      },
+    });
+  } catch (error) {
+    console.error("Update staff status error:", error);
+    return res.status(500).json({
+      success: false,
+      message: `Server error updating staff status: ${error.message}`,
+    });
+  }
+};
+
 export const resetStaffPin = async (req, res) => {
   try {
     const { staffId } = req.body;

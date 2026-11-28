@@ -1110,13 +1110,6 @@ async function fetchDashboardData() {
       const kpiStaffEl = document.getElementById("kpi-total-staff");
       if (kpiStaffEl) kpiStaffEl.textContent = staff.data.length;
 
-      // Live attention badge: staff not in Active status (On Leave /
-      // Inactive) need a review. Refreshed on every pipeline update.
-      const staffAttention = (staff.data || []).filter(
-        (m) => String(m.status || "Active") !== "Active",
-      ).length;
-      setNavCountBadge("nav-staff-badge", staffAttention, "flagged");
-
       // Render staff rows into the active staff directory table
       renderStaffTable(staff.data);
     }
@@ -1126,10 +1119,9 @@ async function fetchDashboardData() {
 }
 
 // ---------------------------------------------------------------------------
-// Navbar notification badges (Appointments Queue + Staff Management)
+// Navbar notification badge (Appointments Queue)
 // ---------------------------------------------------------------------------
-// Shows e.g. "2 new" on a nav badge; hides it at zero. Tone is baked into
-// the markup (indigo for bookings, amber for staff attention).
+// Shows e.g. "2 new" on the appointments nav badge; hides it at zero.
 function setNavCountBadge(id, count, label) {
   const badge = document.getElementById(id);
   if (!badge) return;
@@ -1598,11 +1590,17 @@ function renderStaffTable(staffList) {
         member.name ||
         `${member.firstName || ""} ${member.lastName || ""}`.trim() ||
         "Staff Member";
+      const isInactive = String(member.status || "Active") === "Inactive";
 
       return `
-    <tr class="hover:bg-slate-50/50 transition-colors">
+    <tr class="hover:bg-slate-50/50 transition-colors ${isInactive ? "opacity-70" : ""}">
       <td class="p-3.5 pl-5">
         <div class="font-bold text-slate-900">${displayName}</div>
+        ${
+          isInactive
+            ? `<span class="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-100">Inactive</span>`
+            : ""
+        }
       </td>
       <td class="p-3.5">
         <span class="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-100">
@@ -1617,56 +1615,66 @@ function renderStaffTable(staffList) {
         <div class="text-[10px] text-slate-400">${member.phone || "N/A"}</div>
       </td>
       <td class="p-3.5 pr-5 text-right space-x-2">
-        <!-- 🎯 NEW RESET PIN BUTTON -->
         <button onclick="handleResetStaffPassword('${member._id}')" class="text-[11px] text-amber-600 hover:text-amber-800 font-bold uppercase tracking-wider cursor-pointer">
           Reset PIN
         </button>
-        <!-- EXISTING DEACTIVATE BUTTON -->
-        <button onclick="removeStaffMember('${member._id}')" class="text-[11px] text-rose-600 hover:text-rose-800 font-bold uppercase tracking-wider cursor-pointer">
-          Deactivate
-        </button>
+        ${
+          isInactive
+            ? `<button onclick="handleToggleStaffStatus('${member._id}', 'Active')" class="text-[11px] text-emerald-600 hover:text-emerald-800 font-bold uppercase tracking-wider cursor-pointer">
+                Reactivate
+              </button>`
+            : `<button onclick="handleToggleStaffStatus('${member._id}', 'Inactive')" class="text-[11px] text-rose-600 hover:text-rose-800 font-bold uppercase tracking-wider cursor-pointer">
+                Deactivate
+              </button>`
+        }
       </td>
     </tr>`;
     })
     .join("");
 }
 
-// Staff Deactivation Handler
-async function removeStaffMember(staffId) {
+// Soft deactivate / reactivate a staff member. The record stays in the
+// database so historical appointments and clinical notes keep their link.
+async function handleToggleStaffStatus(staffId, nextStatus) {
+  const isDeactivating = nextStatus === "Inactive";
   const ok = await window.DashboardUI.confirm({
-    title: "Deactivate staff member",
-    body: "This staff member will lose workspace access. You can re-add them later.",
-    confirmLabel: "Deactivate",
-    danger: true,
+    title: isDeactivating ? "Deactivate staff member" : "Reactivate staff member",
+    body: isDeactivating
+      ? "This staff member will lose access immediately. Their records and history are kept."
+      : "This staff member will be able to log in again.",
+    confirmLabel: isDeactivating ? "Deactivate" : "Reactivate",
+    danger: isDeactivating,
   });
   if (!ok) return;
 
   try {
+    const token = localStorage.getItem("token").replace(/['"]+/g, "");
     const response = await fetch(
-      window.apiUrl(`/api/v1/admin/staff/${staffId}`),
+      window.apiUrl(`/api/v1/admin/staff/${staffId}/status`),
       {
-        method: "DELETE",
+        method: "PATCH",
         headers: {
+          "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
           "x-clinic-id": clinicId,
         },
+        body: JSON.stringify({ status: nextStatus }),
       },
     );
+    const data = await response.json();
 
-    const resData = await response.json();
-    if (resData.success || response.ok) {
-      fetchDashboardData();
-    } else {
-      window.DashboardUI.toast(
-        `Deactivation error: ${resData.message || "Unable to remove staff member."}`,
-        "error",
-      );
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Unable to update staff status.");
     }
+
+    window.DashboardUI.toast(data.message || "Staff status updated.", "success");
+    await fetchDashboardData();
   } catch (err) {
-    console.error("Failed to deactivate staff member:", err);
+    console.error("Failed to update staff status:", err);
+    window.DashboardUI.toast(`Status update failed: ${err.message}`, "error");
   }
 }
-window.removeStaffMember = removeStaffMember;
+window.handleToggleStaffStatus = handleToggleStaffStatus;
 
 // Real-time Event Subscription Layout
 const socket = io(window.socketUrl(), {

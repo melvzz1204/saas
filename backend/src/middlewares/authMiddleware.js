@@ -1,4 +1,5 @@
 import User from "../models/userModel.js";
+import Staff from "../models/staffModel.js";
 import Clinic from "../models/clinicModel.js";
 import jwt from "jsonwebtoken";
 
@@ -137,6 +138,33 @@ export const protectStaffRoute = (req, res, next) => {
         message: "Forbidden: Restricted to clinical staff members.",
       });
     }
+
+    // Staff/dentist tokens reference the Staff collection. Re-check status so
+    // a soft-deactivated member cannot keep using an already-issued token.
+    if (["STAFF", "DENTIST"].includes(userRole)) {
+      const staffId = req.user.id || req.user._id || req.user.userId;
+      Staff.findById(staffId)
+        .select("status")
+        .lean()
+        .then((staff) => {
+          if (staff && staff.status !== "Active") {
+            return res.status(403).json({
+              success: false,
+              message: "Access suspended: this staff account is inactive.",
+            });
+          }
+          next();
+        })
+        .catch((error) => {
+          console.error("Staff status verification failed:", error.message);
+          return res.status(503).json({
+            success: false,
+            message: "Unable to verify staff account status.",
+          });
+        });
+      return;
+    }
+
     next();
   });
 };
