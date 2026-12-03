@@ -148,6 +148,22 @@ function permitsFeedback(message, type = "info") {
   el.className = `text-xs font-semibold ${type === "error" ? "text-rose-600" : type === "success" ? "text-emerald-600" : "text-slate-500"}`;
 }
 
+function resolvePermitDocUrl(raw) {
+  const url = String(raw || "").trim();
+  if (!url) return "";
+  const base = String(window.API_BASE_URL || window.location.origin || "").replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(url)) {
+    return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.pathname.startsWith("/uploads/")) return `${base}${parsed.pathname}`;
+  } catch {
+    /* fall through */
+  }
+  return url;
+}
+
 function renderPermitsCurrent(docs) {
   const box = document.getElementById("permits-current");
   if (!box) return;
@@ -158,7 +174,7 @@ function renderPermitsCurrent(docs) {
   }
   box.innerHTML = "";
   list.forEach((doc) => {
-    const url = doc?.fileUrl || "";
+    const url = resolvePermitDocUrl(doc?.fileUrl || "");
     const isImage = /\.(png|jpe?g|gif|webp|bmp|svg)(\?.*)?$/i.test(url);
     const card = document.createElement(isImage ? "div" : "a");
     card.className = "rounded-xl border border-slate-200 overflow-hidden bg-slate-50";

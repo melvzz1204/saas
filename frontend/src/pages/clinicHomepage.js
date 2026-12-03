@@ -461,9 +461,21 @@ function escHtml(value) {
 function resolveDocUrl(raw) {
   const url = String(raw || "").trim();
   if (!url) return "";
-  if (/^https?:\/\//i.test(url)) return url;
   const base = String(API_BASE_URL || "").replace(/\/+$/, "");
-  return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+  // Stored as a relative path — prepend API base.
+  if (!/^https?:\/\//i.test(url)) {
+    return `${base}${url.startsWith("/") ? "" : "/"}${url}`;
+  }
+  // Normalize same-app upload URLs that were saved with a different host
+  // (e.g. localhost during dev, or an old deploy origin). This keeps
+  // certificates/permits visible after environment changes.
+  try {
+    const parsed = new URL(url);
+    if (parsed.pathname.startsWith("/uploads/")) return `${base}${parsed.pathname}`;
+  } catch {
+    /* fall through */
+  }
+  return url;
 }
 
 function renderPermits(clinic) {
@@ -484,7 +496,9 @@ function renderPermits(clinic) {
   });
 }
 
-// HEAD-checks each permit URL (6s timeout). Unreachable files are dropped.
+// HEAD-checks each permit URL (6s timeout). Only drop files the server
+// explicitly reports as missing; network/CORS hiccups should not hide a
+// legit permit from the public landing page.
 async function resolveViewableDocs(docs) {
   const checks = (docs || []).map(async (doc) => {
     const url = resolveDocUrl(doc?.fileUrl);
@@ -494,12 +508,17 @@ async function resolveViewableDocs(docs) {
       const timer = setTimeout(() => ctrl.abort(), 6000);
       const res = await fetch(url, { method: "HEAD", signal: ctrl.signal });
       clearTimeout(timer);
-      // Some static hosts reject HEAD — fall back to a ranged GET.
       if (res.ok) return doc;
-      const get = await fetch(url, { method: "GET", headers: { Range: "bytes=0-0" } });
-      return get.ok ? doc : null;
+      // Some static hosts reject HEAD — fall back to a ranged GET.
+      if (res.status === 405 || res.status === 403 || res.status === 501) {
+        const get = await fetch(url, { method: "GET", headers: { Range: "bytes=0-0" } });
+        return get.status === 404 || get.status === 410 ? null : doc;
+      }
+      return res.status === 404 || res.status === 410 ? null : doc;
     } catch {
-      return null;
+      // Timeout/network/CORS failure: keep it; image cards have onerror
+      // fallback and PDF links are better than silently hiding permits.
+      return doc;
     }
   });
   return (await Promise.all(checks)).filter(Boolean);
